@@ -112,6 +112,55 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn tls13_rejects_plaintext_extensions_in_the_server_hello_record() -> Result<(), Box<dyn Error>>
+    {
+        let certificate = test_certificate()?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate.root.into())?;
+        let client_config =
+            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        let server_config =
+            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![certificate.leaf.into()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certificate.key)),
+                )?;
+        let mut client =
+            rustls::ClientConnection::new(Arc::new(client_config), "localhost".try_into()?)?;
+        let mut server = rustls::ServerConnection::new(Arc::new(server_config))?;
+        let mut client_hello = Vec::new();
+        client.write_tls(&mut client_hello)?;
+        server.read_tls(&mut client_hello.as_slice())?;
+        server.process_new_packets()?;
+        let mut server_flight = Vec::new();
+        server.write_tls(&mut server_flight)?;
+
+        assert_eq!(server_flight[0], u8::from(rustls::ContentType::Handshake));
+        assert_eq!(
+            server_flight[5],
+            u8::from(rustls::HandshakeType::ServerHello)
+        );
+        let record_length = u16::from_be_bytes([server_flight[3], server_flight[4]]);
+        server_flight.truncate(5 + usize::from(record_length));
+        let plaintext_extensions = [8, 0, 0, 2, 0, 0];
+        server_flight.extend_from_slice(&plaintext_extensions);
+        let record_length = record_length + u16::try_from(plaintext_extensions.len())?;
+        server_flight[3..5].copy_from_slice(&record_length.to_be_bytes());
+        client.read_tls(&mut server_flight.as_slice())?;
+
+        assert!(matches!(
+            client.process_new_packets(),
+            Err(rustls::Error::PeerMisbehaved(
+                rustls::PeerMisbehaved::KeyEpochWithPendingFragment
+            ))
+        ));
+        Ok(())
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn reuses_connections_within_one_origin_policy_partition() -> Result<(), Box<dyn Error>> {
         let (port, accepted, server) = pooled_http_server(vec![2]).await?;
