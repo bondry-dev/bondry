@@ -174,19 +174,20 @@ jobs:
   swift-http-parser-fuzz:
     name: Swift HTTP parser fuzz
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Select Xcode
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
           xcodebuild -version
       - name: Install pinned libFuzzer toolchain
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install llvm@19
       - name: Fuzz bounded HTTP parser
+        timeout-minutes: 5
         env:
           ASAN_OPTIONS: quarantine_size_mb=64:malloc_context_size=20
           BONDRY_FUZZ_SECONDS: "60"

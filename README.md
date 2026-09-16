@@ -41,6 +41,12 @@ shellcheck apple/scripts/*.sh linux/scripts/*.sh scripts/*.sh
 
 Use `cargo xtask affected --base <revision>` to inspect the crate and Apple jobs required by a change.
 
+The nightly Swift HTTP parser fuzz job uses Xcode 26.6 and LLVM 19.1.7 with
+AddressSanitizer. Keep its Xcode pin compatible with the runner OS: Apple
+[documents a sanitizer startup hang](https://developer.apple.com/documentation/macos-release-notes/macos-26_4-release-notes)
+with Xcode 26.3 or earlier on macOS 26.4. Run the same harness locally with
+`apple/scripts/run-http-parser-fuzz.sh` after selecting a compatible Xcode.
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
