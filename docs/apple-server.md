@@ -39,7 +39,7 @@ let server = try runtime.startRESTTLSServer(
 )
 ```
 
-The host owns certificate creation, rotation, trust-anchor distribution, and persistent key storage. TLS handshakes use the shared connection limit and a separate timeout of at most one minute. Plaintext and TLS 1.2 never reach REST authentication or dispatch.
+The host owns certificate creation, rotation, trust-anchor distribution, and persistent key storage. TLS handshakes use the shared connection limit and a separate timeout of at most one minute. Plaintext and TLS 1.2 never reach REST authentication or dispatch. The listener accepts only ML-KEM key exchange, so clients must support it: URLSession does from iOS 26 and macOS 26, as do current browsers and OpenSSL 3.5 or later. Other clients fail the handshake.
 
 The same product can expose REST through a Unix domain socket without opening a network port. The caller chooses the socket path, its expected owner, the allowed peer user, and the principal used for authorization and audit attribution:
 

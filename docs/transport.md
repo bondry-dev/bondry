@@ -36,15 +36,15 @@ features:
 An HTTP-only build does not link rustls or aws-lc. WebSocket and named-pipe
 implementations are reserved and do not ship in 0.2.0.
 
-TLS key exchange prefers the X25519MLKEM768 hybrid and also offers
-SECP256R1MLKEM768, ML-KEM-1024, and ML-KEM-768, so traffic recorded today
-stays confidential against a future quantum computer whenever the server
-supports ML-KEM. `NetHttpTransport::new` falls back to classical ECDHE, and to
-TLS 1.2, for servers that do not.
-`NetHttpTransport::with_tls_key_exchange(TlsKeyExchange::PostQuantumOnly)`
-offers only ML-KEM groups over TLS 1.3 and fails the handshake instead of
-falling back. Certificate verification still accepts the classical RSA and
-ECDSA chains that public certificate authorities issue.
+TLS key exchange requires ML-KEM. The transport offers the X25519MLKEM768
+hybrid first, then SECP256R1MLKEM768, ML-KEM-1024, and ML-KEM-768, over TLS 1.3
+only, so traffic recorded today stays confidential against a future quantum
+computer. A server without ML-KEM fails the handshake with
+`TransportError::TlsFailed`.
+`NetHttpTransport::with_tls_key_exchange(TlsKeyExchange::PostQuantumPreferred)`
+also offers classical ECDHE, and TLS 1.2, for such servers. Certificate
+verification still accepts the classical RSA and ECDSA chains that public
+certificate authorities issue.
 
 ## Apple implementation
 
