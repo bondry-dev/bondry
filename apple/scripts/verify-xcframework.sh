@@ -66,21 +66,30 @@ do
     test -s "$framework/THIRD_PARTY_LICENSES.txt"
 done
 
-lipo "$runtime_macos_library" -verify_arch arm64 x86_64
-lipo "$runtime_ios_library" -verify_arch arm64
-lipo "$runtime_simulator_library" -verify_arch arm64 x86_64
-lipo "$server_macos_library" -verify_arch arm64 x86_64
-lipo "$server_ios_library" -verify_arch arm64
-lipo "$server_simulator_library" -verify_arch arm64 x86_64
-lipo "$rest_server_macos_library" -verify_arch arm64 x86_64
-lipo "$rest_server_ios_library" -verify_arch arm64
-lipo "$rest_server_simulator_library" -verify_arch arm64 x86_64
-lipo "$egress_macos_library" -verify_arch arm64 x86_64
-lipo "$egress_ios_library" -verify_arch arm64
-lipo "$egress_simulator_library" -verify_arch arm64 x86_64
-lipo "$ingress_macos_library" -verify_arch arm64 x86_64
-lipo "$ingress_ios_library" -verify_arch arm64
-lipo "$ingress_simulator_library" -verify_arch arm64 x86_64
+# Xcode 27 lipo accepts only one architecture per -verify_arch.
+verify_architectures() {
+    verified_library=$1
+    shift
+    for architecture in "$@"; do
+        lipo "$verified_library" -verify_arch "$architecture"
+    done
+}
+
+verify_architectures "$runtime_macos_library" arm64 x86_64
+verify_architectures "$runtime_ios_library" arm64
+verify_architectures "$runtime_simulator_library" arm64 x86_64
+verify_architectures "$server_macos_library" arm64 x86_64
+verify_architectures "$server_ios_library" arm64
+verify_architectures "$server_simulator_library" arm64 x86_64
+verify_architectures "$rest_server_macos_library" arm64 x86_64
+verify_architectures "$rest_server_ios_library" arm64
+verify_architectures "$rest_server_simulator_library" arm64 x86_64
+verify_architectures "$egress_macos_library" arm64 x86_64
+verify_architectures "$egress_ios_library" arm64
+verify_architectures "$egress_simulator_library" arm64 x86_64
+verify_architectures "$ingress_macos_library" arm64 x86_64
+verify_architectures "$ingress_ios_library" arm64
+verify_architectures "$ingress_simulator_library" arm64 x86_64
 
 for slice in "$runtime_macos_slice" "$runtime_ios_slice" "$runtime_simulator_slice"; do
     cmp "$bondry_root/bindings/c/include/bondry.h" \
