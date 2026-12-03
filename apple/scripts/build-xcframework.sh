@@ -79,6 +79,43 @@ case "$bondry_root" in
         ;;
 esac
 
+strip_static_library() {
+    library=$1
+    target=$2
+    working_directory="$artifact_directory/staging/strip/$target/$(basename "$library" .a)"
+    native_members="$working_directory/native-members.txt"
+
+    rm -rf "$working_directory"
+    mkdir -p "$working_directory"
+    # Xcode 27 strip corrupts the unwind relocations of aws-lc's hand-written
+    # assembly, so C and assembly objects keep their symbols.
+    "$apple_ar" -t "$library" \
+        | awk '!/\.rcgu\.o$/ && !/^__\.SYMDEF/' \
+        > "$native_members"
+    if LC_ALL=C sort "$native_members" | uniq -d | grep -q .; then
+        printf 'Cannot strip an archive with duplicate member names: %s\n' \
+            "$library" >&2
+        exit 1
+    fi
+    set --
+    while IFS= read -r member; do
+        set -- "$@" "$member"
+    done < "$native_members"
+    if [ "$#" -gt 0 ]; then
+        (
+            cd "$working_directory"
+            "$apple_ar" -x "$library" "$@"
+        )
+    fi
+    "$apple_strip" -x "$library"
+    if [ "$#" -gt 0 ]; then
+        (
+            cd "$working_directory"
+            ZERO_AR_DATE=1 "$apple_ar" -r "$library" "$@"
+        )
+    fi
+}
+
 deduplicate_static_addon() {
     prerequisite=$1
     addon=$2
@@ -146,6 +183,10 @@ deduplicate_static_addon() {
         "$shared_count" "$label" "$target"
 }
 
+# C and assembly objects are not stripped, so they must not carry debug info
+# with build-machine paths.
+c_flags="${CFLAGS:+$CFLAGS }-g0"
+
 for target in $required_targets; do
     case "$target" in
         *-apple-darwin)
@@ -158,6 +199,7 @@ for target in $required_targets; do
     env \
         "$deployment_variable" \
         CARGO_ENCODED_RUSTFLAGS="$encoded_rustflags" \
+        CFLAGS="$c_flags" \
         cargo build \
             --locked \
             --release \
@@ -167,11 +209,14 @@ for target in $required_targets; do
             --package bondry-egress-ffi \
             --package bondry-webhook-ingress-ffi \
             --target "$target"
-    "$apple_strip" -x \
+    for static_library in \
         "$cargo_target_directory/$target/release/libbondry_runtime_ffi.a" \
         "$cargo_target_directory/$target/release/libbondry_local_server_ffi.a" \
         "$cargo_target_directory/$target/release/libbondry_egress_ffi.a" \
         "$cargo_target_directory/$target/release/libbondry_webhook_ingress_ffi.a"
+    do
+        strip_static_library "$static_library" "$target"
+    done
     "$apple_ranlib" -D \
         "$cargo_target_directory/$target/release/libbondry_runtime_ffi.a" \
         "$cargo_target_directory/$target/release/libbondry_local_server_ffi.a" \
@@ -188,6 +233,7 @@ for target in $required_targets; do
     env \
         "$deployment_variable" \
         CARGO_ENCODED_RUSTFLAGS="$encoded_rustflags" \
+        CFLAGS="$c_flags" \
         cargo build \
             --locked \
             --release \
@@ -196,8 +242,9 @@ for target in $required_targets; do
             --no-default-features \
             --features rest-server \
             --target "$target"
-    "$apple_strip" -x \
-        "$cargo_target_directory/$target/release/libbondry_local_server_ffi.a"
+    strip_static_library \
+        "$cargo_target_directory/$target/release/libbondry_local_server_ffi.a" \
+        "$target"
     "$apple_ranlib" -D \
         "$cargo_target_directory/$target/release/libbondry_local_server_ffi.a"
     cp \
