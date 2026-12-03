@@ -33,8 +33,8 @@ pub use server::{LocalHttpServer, ServerStartError, ServerStopError};
 pub use server::{LocalUnixHttpServer, UnixServerStartError};
 #[cfg(feature = "tls")]
 pub use tls::{
-    MAX_TLS_CERTIFICATE_CHAIN_BYTES, MAX_TLS_PRIVATE_KEY_BYTES, TlsServerConfiguration,
-    TlsServerConfigurationError,
+    MAX_TLS_CERTIFICATE_CHAIN_BYTES, MAX_TLS_PRIVATE_KEY_BYTES, TlsKeyExchange,
+    TlsServerConfiguration, TlsServerConfigurationError,
 };
 #[cfg(feature = "unix-socket")]
 pub use unix_socket::{

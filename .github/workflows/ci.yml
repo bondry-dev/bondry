@@ -200,7 +200,7 @@ jobs:
       - name: Verify HTTP-only dependency closure
         run: |
           cargo +1.90.0 tree --locked -p bondry-transport-net --no-default-features --features http > target/transport-http-tree.txt
-          if grep -E 'rustls|ring|tungstenite' target/transport-http-tree.txt; then
+          if grep -E 'rustls|ring|aws-lc|tungstenite' target/transport-http-tree.txt; then
             echo 'HTTP-only transport contains a TLS or WebSocket dependency' >&2
             exit 1
           fi

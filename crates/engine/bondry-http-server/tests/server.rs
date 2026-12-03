@@ -40,10 +40,14 @@ use tempfile::tempdir;
 #[cfg(feature = "tls")]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 #[cfg(feature = "tls")]
-use bondry_http_server::TlsServerConfiguration;
+use bondry_http_server::{TlsKeyExchange, TlsServerConfiguration};
 #[cfg(feature = "tls")]
 use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, StreamOwned,
+    ClientConfig, ClientConnection, HandshakeKind, NamedGroup, RootCertStore, StreamOwned,
+    crypto::{
+        CryptoProvider, SupportedKxGroup,
+        aws_lc_rs::{self, kx_group},
+    },
     pki_types::{CertificateDer, ServerName},
 };
 
@@ -211,10 +215,23 @@ struct TestTlsIdentity {
 
 #[cfg(feature = "tls")]
 fn test_tls_identity() -> Result<TestTlsIdentity, Box<dyn std::error::Error>> {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    tls_identity(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../fixtures/transport-v1/localhost-tls.json"
-    )))?;
+    )))
+}
+
+#[cfg(feature = "tls")]
+fn ml_dsa_tls_identity() -> Result<TestTlsIdentity, Box<dyn std::error::Error>> {
+    tls_identity(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/transport-v1/localhost-tls-ml-dsa.json"
+    )))
+}
+
+#[cfg(feature = "tls")]
+fn tls_identity(fixture: &str) -> Result<TestTlsIdentity, Box<dyn std::error::Error>> {
+    let fixture: serde_json::Value = serde_json::from_str(fixture)?;
     let decode = |name: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let value = fixture
             .get(name)
@@ -247,9 +264,55 @@ fn start_tls_with_configuration(
         identity.key.clone(),
         handshake_timeout,
     )?;
-    let protocols: Vec<Arc<dyn HttpProtocol>> = vec![Arc::new(rest_protocol()?)];
-    let server = LocalHttpServer::start_tls_with_protocols(configuration, tls, protocols)?;
+    let server = start_tls_listener(configuration, tls)?;
     Ok((server, identity))
+}
+
+#[cfg(feature = "tls")]
+fn start_tls_listener(
+    configuration: ServerConfiguration,
+    tls: TlsServerConfiguration,
+) -> Result<LocalHttpServer, Box<dyn std::error::Error>> {
+    let protocols: Vec<Arc<dyn HttpProtocol>> = vec![Arc::new(rest_protocol()?)];
+    Ok(LocalHttpServer::start_tls_with_protocols(
+        configuration,
+        tls,
+        protocols,
+    )?)
+}
+
+#[cfg(feature = "tls")]
+fn tls_key_exchange(
+    address: SocketAddr,
+    trust_anchor: Vec<u8>,
+    kx_groups: &[&'static dyn SupportedKxGroup],
+) -> Result<(NamedGroup, HandshakeKind), Box<dyn std::error::Error>> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(trust_anchor))?;
+    let provider = CryptoProvider {
+        kx_groups: kx_groups.to_vec(),
+        ..aws_lc_rs::default_provider()
+    };
+    let configuration = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = ServerName::try_from("localhost".to_owned())?;
+    let mut connection = ClientConnection::new(Arc::new(configuration), server_name)?;
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    while connection.is_handshaking() {
+        connection.complete_io(&mut stream)?;
+    }
+    let group = connection
+        .negotiated_key_exchange_group()
+        .ok_or("handshake negotiated no key exchange group")?
+        .name();
+    let kind = connection
+        .handshake_kind()
+        .ok_or("handshake kind is unknown")?;
+    Ok((group, kind))
 }
 
 #[cfg(feature = "tls")]
@@ -261,7 +324,7 @@ fn tls_request(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(trust_anchor))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let configuration = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_root_certificates(roots)
@@ -287,7 +350,7 @@ fn tls_negotiated_protocol(
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(trust_anchor))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let mut configuration = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
@@ -411,6 +474,119 @@ fn serves_authenticated_http_only_after_a_tls_13_handshake()
             identity.leaf,
             "localhost",
             &[&rustls::version::TLS13],
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn prefers_hybrid_post_quantum_key_exchange_and_accepts_classical_clients()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (server, identity) = start_tls(Duration::from_secs(1))?;
+
+    assert_eq!(
+        tls_key_exchange(
+            server.local_address(),
+            identity.root.clone(),
+            aws_lc_rs::DEFAULT_KX_GROUPS,
+        )?,
+        (NamedGroup::X25519MLKEM768, HandshakeKind::Full)
+    );
+    for group in [
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM768,
+        kx_group::MLKEM1024,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ] {
+        assert_eq!(
+            tls_key_exchange(server.local_address(), identity.root.clone(), &[group])?,
+            (group.name(), HandshakeKind::Full)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn post_quantum_only_listener_refuses_classical_key_exchange()
+-> Result<(), Box<dyn std::error::Error>> {
+    let identity = test_tls_identity()?;
+    let tls = TlsServerConfiguration::new(
+        vec![identity.leaf.clone()],
+        identity.key.clone(),
+        Duration::from_secs(1),
+    )?
+    .with_key_exchange(TlsKeyExchange::PostQuantumOnly)?;
+    assert_eq!(tls.key_exchange(), TlsKeyExchange::PostQuantumOnly);
+    let server = start_tls_listener(authenticated_configuration(), tls)?;
+
+    assert!(
+        tls_key_exchange(
+            server.local_address(),
+            identity.root.clone(),
+            &[kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+        )
+        .is_err()
+    );
+    assert_eq!(
+        tls_key_exchange(
+            server.local_address(),
+            identity.root.clone(),
+            &[kx_group::X25519, kx_group::X25519MLKEM768],
+        )?,
+        (
+            NamedGroup::X25519MLKEM768,
+            HandshakeKind::FullWithHelloRetryRequest
+        )
+    );
+    for group in [
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM768,
+        kx_group::MLKEM1024,
+    ] {
+        assert_eq!(
+            tls_key_exchange(server.local_address(), identity.root.clone(), &[group])?,
+            (group.name(), HandshakeKind::Full)
+        );
+    }
+    let response = tls_request(
+        server.local_address(),
+        identity.root,
+        "localhost",
+        &[&rustls::version::TLS13],
+    )?;
+    assert_eq!(status(&response), Some(200));
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn serves_an_ml_dsa_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let identity = ml_dsa_tls_identity()?;
+    let tls = TlsServerConfiguration::new(
+        vec![identity.leaf.clone()],
+        identity.key.clone(),
+        Duration::from_secs(1),
+    )?;
+    let server = start_tls_listener(authenticated_configuration(), tls)?;
+
+    let response = tls_request(
+        server.local_address(),
+        identity.root.clone(),
+        "localhost",
+        &[&rustls::version::TLS13],
+    )?;
+    assert_eq!(status(&response), Some(200));
+    assert!(
+        TlsServerConfiguration::new(
+            vec![identity.leaf],
+            test_tls_identity()?.key,
+            Duration::from_secs(1),
         )
         .is_err()
     );

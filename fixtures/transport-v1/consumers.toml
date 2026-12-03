@@ -1,2 +1,2 @@
 version = 1
-consumers = ["bondry-transport", "bondry-transport-e2e", "apple"]
+consumers = ["bondry-http-server", "bondry-transport", "bondry-transport-e2e", "apple"]

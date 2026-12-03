@@ -37,36 +37,62 @@ use tower_service::Service;
 #[cfg(feature = "tls")]
 use {
     bondry_transport::TlsConnectionEvidence,
-    rustls::{ClientConfig, pki_types::CertificateDer},
-    rustls_platform_verifier::ConfigVerifierExt as _,
+    rustls::{
+        ClientConfig, SupportedProtocolVersion,
+        crypto::{
+            CryptoProvider, SupportedKxGroup,
+            aws_lc_rs::{self, kx_group},
+        },
+        pki_types::CertificateDer,
+    },
+    rustls_platform_verifier::BuilderVerifierExt as _,
     tokio_rustls::{TlsConnector, client::TlsStream},
 };
 
 /// Maximum retained origin-policy connection pool partitions.
 pub const MAX_HTTP_POOL_PARTITIONS: usize = 256;
 const MAX_IDLE_CONNECTIONS_PER_PARTITION: usize = 2;
+#[cfg(feature = "tls")]
+static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
 type PooledClient = Client<PolicyConnector, Full<Bytes>>;
+
+/// Key exchange the transport offers to TLS servers.
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TlsKeyExchange {
+    /// Prefers hybrid ML-KEM, falling back to classical ECDHE and TLS 1.2 for servers without it.
+    #[default]
+    PostQuantumPreferred,
+    /// Offers only ML-KEM over TLS 1.3, alone or in a hybrid; servers without it fail the handshake.
+    PostQuantumOnly,
+}
 
 /// Default pooled HTTP transport using the caller's Tokio executor.
 pub struct NetHttpTransport {
     clients: Mutex<ClientCache>,
     #[cfg(feature = "tls")]
-    default_tls: Arc<ClientConfig>,
+    tls: TlsClientPolicy,
 }
 
 impl NetHttpTransport {
-    /// Creates a transport with platform TLS verification when enabled.
+    /// Creates a transport with platform TLS verification and post-quantum key exchange preferred.
     pub fn new() -> Result<Self, TransportConfigurationError> {
-        #[cfg(feature = "tls")]
-        let default_tls = Arc::new(
-            ClientConfig::with_platform_verifier()
-                .map_err(|_| TransportConfigurationError::TlsUnavailable)?,
-        );
         Ok(Self {
             clients: Mutex::new(ClientCache::default()),
             #[cfg(feature = "tls")]
-            default_tls,
+            tls: TlsClientPolicy::new(TlsKeyExchange::default())?,
+        })
+    }
+
+    /// Creates a transport with platform TLS verification and the given key exchange.
+    #[cfg(feature = "tls")]
+    pub fn with_tls_key_exchange(
+        key_exchange: TlsKeyExchange,
+    ) -> Result<Self, TransportConfigurationError> {
+        Ok(Self {
+            clients: Mutex::new(ClientCache::default()),
+            tls: TlsClientPolicy::new(key_exchange)?,
         })
     }
 
@@ -145,25 +171,66 @@ impl NetHttpTransport {
     #[cfg(feature = "tls")]
     fn tls_config(&self, policy: &EndpointPolicy) -> Result<Arc<ClientConfig>, TransportError> {
         if policy.additional_trust_anchors().is_empty() {
-            return Ok(Arc::clone(&self.default_tls));
+            return Ok(Arc::clone(&self.tls.default_config));
         }
 
         let roots = policy
             .additional_trust_anchors()
             .iter()
             .map(|anchor| CertificateDer::from(anchor.as_der().to_vec()));
-        let builder = ClientConfig::builder();
         let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
             roots,
-            Arc::clone(builder.crypto_provider()),
+            Arc::clone(&self.tls.provider),
         )
         .map_err(|_| TransportError::TlsFailed)?;
         Ok(Arc::new(
-            builder
+            ClientConfig::builder_with_provider(Arc::clone(&self.tls.provider))
+                .with_protocol_versions(self.tls.versions)
+                .map_err(|_| TransportError::TlsFailed)?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(verifier))
                 .with_no_client_auth(),
         ))
+    }
+}
+
+#[cfg(feature = "tls")]
+struct TlsClientPolicy {
+    provider: Arc<CryptoProvider>,
+    versions: &'static [&'static SupportedProtocolVersion],
+    default_config: Arc<ClientConfig>,
+}
+
+#[cfg(feature = "tls")]
+impl TlsClientPolicy {
+    fn new(key_exchange: TlsKeyExchange) -> Result<Self, TransportConfigurationError> {
+        let mut kx_groups: Vec<&'static dyn SupportedKxGroup> = vec![
+            kx_group::X25519MLKEM768,
+            kx_group::SECP256R1MLKEM768,
+            kx_group::MLKEM1024,
+            kx_group::MLKEM768,
+        ];
+        let versions: &'static [&'static SupportedProtocolVersion] = match key_exchange {
+            TlsKeyExchange::PostQuantumPreferred => {
+                kx_groups.extend([kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1]);
+                rustls::DEFAULT_VERSIONS
+            }
+            TlsKeyExchange::PostQuantumOnly => TLS13_ONLY,
+        };
+        let provider = Arc::new(CryptoProvider {
+            kx_groups,
+            ..aws_lc_rs::default_provider()
+        });
+        let default_config = ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(versions)
+            .and_then(|builder| builder.with_platform_verifier())
+            .map_err(|_| TransportConfigurationError::TlsUnavailable)?
+            .with_no_client_auth();
+        Ok(Self {
+            provider,
+            versions,
+            default_config: Arc::new(default_config),
+        })
     }
 }
 

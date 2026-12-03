@@ -20,10 +20,17 @@ mod tests {
         LocalEndpointPolicy, LocalTransportError, NetworkEndpoint, TransportError,
         UnixSocketPolicy,
     };
-    use bondry_transport_net::{NetHttpTransport, UnixSocketTransport};
+    use bondry_transport_net::{NetHttpTransport, TlsKeyExchange, UnixSocketTransport};
     use bytes::Bytes;
     use http::{HeaderMap, Method};
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::{
+        NamedGroup,
+        crypto::{
+            CryptoProvider, SupportedKxGroup,
+            aws_lc_rs::{self, kx_group},
+        },
+        pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    };
     use serde::Deserialize;
     use tempfile::tempdir;
     use tokio::{
@@ -109,6 +116,62 @@ mod tests {
             .await;
         assert_eq!(wrong_identity.err(), Some(TransportError::TlsFailed));
         let _ = server.await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tls_prefers_hybrid_post_quantum_key_exchange() -> Result<(), Box<dyn Error>> {
+        let certificate = test_certificate()?;
+        let policy = EndpointPolicy::default().with_additional_trust_anchor(
+            AdditionalTrustAnchor::from_der(certificate.root.clone())?,
+        )?;
+        let preferred = NetHttpTransport::new()?;
+        let post_quantum_only =
+            NetHttpTransport::with_tls_key_exchange(TlsKeyExchange::PostQuantumOnly)?;
+        let classical = [kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+
+        for transport in [&preferred, &post_quantum_only] {
+            let (port, server) =
+                key_exchange_server(&certificate, aws_lc_rs::DEFAULT_KX_GROUPS).await?;
+            let response = transport
+                .send(request(
+                    &format!("https://localhost:{port}/hybrid"),
+                    policy.clone(),
+                )?)
+                .await?;
+            assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+            assert_eq!(server.await??, NamedGroup::X25519MLKEM768);
+        }
+
+        let (port, server) = key_exchange_server(&certificate, &[kx_group::MLKEM1024]).await?;
+        let response = post_quantum_only
+            .send(request(
+                &format!("https://localhost:{port}/ml-kem"),
+                policy.clone(),
+            )?)
+            .await?;
+        assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        assert_eq!(server.await??, NamedGroup::MLKEM1024);
+
+        let (port, server) = key_exchange_server(&certificate, &classical).await?;
+        let response = preferred
+            .send(request(
+                &format!("https://localhost:{port}/classical"),
+                policy.clone(),
+            )?)
+            .await?;
+        assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+        assert_eq!(server.await??, NamedGroup::X25519);
+
+        let (port, server) = key_exchange_server(&certificate, &classical).await?;
+        let refused = post_quantum_only
+            .send(request(
+                &format!("https://localhost:{port}/classical"),
+                policy,
+            )?)
+            .await;
+        assert_eq!(refused.err(), Some(TransportError::TlsFailed));
+        assert!(server.await?.is_err());
         Ok(())
     }
 
@@ -422,6 +485,52 @@ mod tests {
                 b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
             )
             .await
+        });
+        Ok((port, server))
+    }
+
+    async fn key_exchange_server(
+        certificate: &TestCertificate,
+        kx_groups: &[&'static dyn SupportedKxGroup],
+    ) -> Result<
+        (
+            u16,
+            tokio::task::JoinHandle<Result<NamedGroup, std::io::Error>>,
+        ),
+        Box<dyn Error>,
+    > {
+        let provider = CryptoProvider {
+            kx_groups: kx_groups.to_vec(),
+            ..aws_lc_rs::default_provider()
+        };
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.leaf.clone().into()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certificate.key.clone())),
+            )?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let stream = acceptor
+                .accept(stream)
+                .await
+                .map_err(std::io::Error::other)?;
+            let group = stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .ok_or_else(|| std::io::Error::other("no key exchange group"))?
+                .name();
+            respond(
+                stream,
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await?;
+            Ok(group)
         });
         Ok((port, server))
     }

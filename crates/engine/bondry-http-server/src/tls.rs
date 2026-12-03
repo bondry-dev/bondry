@@ -2,6 +2,10 @@ use std::{sync::Arc, time::Duration};
 
 use rustls::{
     ServerConfig,
+    crypto::{
+        CryptoProvider, SupportedKxGroup,
+        aws_lc_rs::{self, kx_group},
+    },
     pki_types::{CertificateDer, PrivateKeyDer},
     sign::{CertifiedKey, SingleCertAndKey},
 };
@@ -15,15 +19,30 @@ pub const MAX_TLS_CERTIFICATE_CHAIN_BYTES: usize = 256 * 1_024;
 pub const MAX_TLS_PRIVATE_KEY_BYTES: usize = 64 * 1_024;
 const MAX_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Key exchange a TLS listener negotiates with its clients.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TlsKeyExchange {
+    /// Negotiates ML-KEM with clients that offer it, and classical ECDHE with clients that do not.
+    #[default]
+    PostQuantumPreferred,
+    /// Negotiates only ML-KEM, alone or in a hybrid; clients without it fail the handshake.
+    PostQuantumOnly,
+}
+
 /// TLS 1.3 identity and handshake policy for one network listener.
 #[derive(Clone)]
 pub struct TlsServerConfiguration {
     pub(crate) acceptor: TlsAcceptor,
     pub(crate) handshake_timeout: Duration,
+    certified_key: Arc<CertifiedKey>,
+    key_exchange: TlsKeyExchange,
 }
 
 impl TlsServerConfiguration {
     /// Builds a TLS 1.3 configuration from a leaf-first DER chain and DER private key.
+    ///
+    /// The key may be RSA, ECDSA, Ed25519, or ML-DSA. The listener prefers post-quantum key
+    /// exchange; see [`Self::with_key_exchange`].
     pub fn new(
         certificate_chain_der: Vec<Vec<u8>>,
         private_key_der: Vec<u8>,
@@ -42,31 +61,73 @@ impl TlsServerConfiguration {
             .collect();
         let private_key = PrivateKeyDer::try_from(private_key_der.as_slice())
             .map_err(|_| TlsServerConfigurationError::InvalidPrivateKey)?;
-        let signing_key = rustls::crypto::ring::sign::any_supported_type(&private_key)
+        let signing_key = aws_lc_rs::sign::any_supported_type(&private_key)
             .map_err(|_| TlsServerConfigurationError::InvalidIdentity)?;
         let certified_key = CertifiedKey::new(certificates, signing_key);
         certified_key
             .keys_match()
             .map_err(|_| TlsServerConfigurationError::InvalidIdentity)?;
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let builder = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| TlsServerConfigurationError::TlsUnavailable)?;
-        let mut configuration = builder
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified_key)));
-        configuration.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let certified_key = Arc::new(certified_key);
+        let key_exchange = TlsKeyExchange::default();
         Ok(Self {
-            acceptor: TlsAcceptor::from(Arc::new(configuration)),
+            acceptor: acceptor(&certified_key, key_exchange)?,
             handshake_timeout,
+            certified_key,
+            key_exchange,
         })
+    }
+
+    /// Selects the key exchange the listener negotiates.
+    pub fn with_key_exchange(
+        mut self,
+        key_exchange: TlsKeyExchange,
+    ) -> Result<Self, TlsServerConfigurationError> {
+        self.acceptor = acceptor(&self.certified_key, key_exchange)?;
+        self.key_exchange = key_exchange;
+        Ok(self)
     }
 
     /// Returns the maximum duration allowed for a TLS handshake.
     #[must_use]
     pub const fn handshake_timeout(&self) -> Duration {
         self.handshake_timeout
+    }
+
+    /// Returns the key exchange the listener negotiates.
+    #[must_use]
+    pub const fn key_exchange(&self) -> TlsKeyExchange {
+        self.key_exchange
+    }
+}
+
+fn acceptor(
+    certified_key: &Arc<CertifiedKey>,
+    key_exchange: TlsKeyExchange,
+) -> Result<TlsAcceptor, TlsServerConfigurationError> {
+    let mut configuration =
+        ServerConfig::builder_with_provider(Arc::new(crypto_provider(key_exchange)))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| TlsServerConfigurationError::TlsUnavailable)?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::clone(certified_key))));
+    configuration.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(configuration)))
+}
+
+fn crypto_provider(key_exchange: TlsKeyExchange) -> CryptoProvider {
+    let mut kx_groups: Vec<&'static dyn SupportedKxGroup> = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM1024,
+        kx_group::MLKEM768,
+    ];
+    if key_exchange == TlsKeyExchange::PostQuantumPreferred {
+        kx_groups.extend([kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1]);
+    }
+    CryptoProvider {
+        kx_groups,
+        ..aws_lc_rs::default_provider()
     }
 }
 
