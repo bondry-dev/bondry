@@ -558,10 +558,10 @@ mod tests {
         delivery: &DeliveryId,
     ) -> Result<bondry_delivery_store::DeliveryRecord, Box<dyn Error>> {
         for _ in 0..200 {
-            if let Some(record) = runtime.delivery(delivery.clone())? {
-                if record.state().is_terminal() {
-                    return Ok(record);
-                }
+            if let Some(record) = runtime.delivery(delivery.clone())?
+                && record.state().is_terminal()
+            {
+                return Ok(record);
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

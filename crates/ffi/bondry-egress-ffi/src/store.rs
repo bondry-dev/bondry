@@ -161,11 +161,11 @@ impl ForeignDeliveryLog {
             return Err(());
         }
         if !valid_descriptor(&descriptor) {
-            if !descriptor.context.is_null() {
-                if let Some(release) = descriptor.release {
-                    // SAFETY: A successful derivation transferred exactly one descriptor unit.
-                    unsafe { release(descriptor.context) };
-                }
+            if !descriptor.context.is_null()
+                && let Some(release) = descriptor.release
+            {
+                // SAFETY: A successful derivation transferred exactly one descriptor unit.
+                unsafe { release(descriptor.context) };
             }
             return Err(());
         }

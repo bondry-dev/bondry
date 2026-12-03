@@ -63,11 +63,11 @@ impl EgressRuntime {
                         return;
                     }
                 };
-                if log.durability() == StoreDurability::Persistent {
-                    if let Err(error) = log.recover_unfinished(unix_milliseconds()) {
-                        let _ = startup_sender.send(Err(RuntimeStartupSignal::Recovery(error)));
-                        return;
-                    }
+                if log.durability() == StoreDurability::Persistent
+                    && let Err(error) = log.recover_unfinished(unix_milliseconds())
+                {
+                    let _ = startup_sender.send(Err(RuntimeStartupSignal::Recovery(error)));
+                    return;
                 }
                 let engine = Engine::new(registry, limits, log, secrets, transport);
                 if startup_sender.send(Ok(())).is_err() {
@@ -1949,10 +1949,10 @@ mod tests {
     ) -> Result<DeliveryRecord, Box<dyn std::error::Error>> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(record) = runtime.delivery(delivery.clone())? {
-                if record.state().is_terminal() {
-                    return Ok(record);
-                }
+            if let Some(record) = runtime.delivery(delivery.clone())?
+                && record.state().is_terminal()
+            {
+                return Ok(record);
             }
             if Instant::now() >= deadline {
                 return Err(std::io::Error::other("delivery did not become terminal").into());

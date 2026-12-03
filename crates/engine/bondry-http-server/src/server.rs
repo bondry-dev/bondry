@@ -883,10 +883,10 @@ fn raw_body_response(response: RawBodyResponse) -> Response<Bytes> {
         },
         |code| error_response(response.status(), code),
     );
-    if let Some(retry_after) = response.retry_after_seconds() {
-        if let Ok(value) = http::HeaderValue::from_str(&retry_after.to_string()) {
-            output.headers_mut().insert(header::RETRY_AFTER, value);
-        }
+    if let Some(retry_after) = response.retry_after_seconds()
+        && let Ok(value) = http::HeaderValue::from_str(&retry_after.to_string())
+    {
+        output.headers_mut().insert(header::RETRY_AFTER, value);
     }
     output
 }

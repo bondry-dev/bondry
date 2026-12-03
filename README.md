@@ -24,7 +24,7 @@ See [Architecture](docs/architecture.md), [Authentication](docs/authentication.m
 
 ## Development
 
-The workspace requires Rust 1.85 or newer.
+The workspace requires Rust 1.89 or newer.
 
 ```sh
 cargo fmt --all --check

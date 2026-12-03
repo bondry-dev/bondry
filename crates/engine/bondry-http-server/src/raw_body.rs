@@ -465,10 +465,10 @@ impl RawBodyRegistry {
         if state.stopping {
             return Err(RawBodyRegistrationError::ServerStopping);
         }
-        if let Some(existing) = state.routes.get(&route.path) {
-            if existing.lifecycle() != RawBodyLifecycle::Detached {
-                return Err(RawBodyRegistrationError::AlreadyRegistered);
-            }
+        if let Some(existing) = state.routes.get(&route.path)
+            && existing.lifecycle() != RawBodyLifecycle::Detached
+        {
+            return Err(RawBodyRegistrationError::AlreadyRegistered);
         }
         state
             .routes
