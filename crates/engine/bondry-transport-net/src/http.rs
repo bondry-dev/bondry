@@ -61,11 +61,11 @@ type PooledClient = Client<PolicyConnector, Full<Bytes>>;
 #[cfg(feature = "tls")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TlsKeyExchange {
-    /// Prefers hybrid ML-KEM, falling back to classical ECDHE and TLS 1.2 for servers without it.
-    #[default]
-    PostQuantumPreferred,
     /// Offers only ML-KEM over TLS 1.3, alone or in a hybrid; servers without it fail the handshake.
+    #[default]
     PostQuantumOnly,
+    /// Prefers hybrid ML-KEM, falling back to classical ECDHE and TLS 1.2 for servers without it.
+    PostQuantumPreferred,
 }
 
 /// Default pooled HTTP transport using the caller's Tokio executor.
@@ -76,7 +76,7 @@ pub struct NetHttpTransport {
 }
 
 impl NetHttpTransport {
-    /// Creates a transport with platform TLS verification and post-quantum key exchange preferred.
+    /// Creates a transport with platform TLS verification that requires post-quantum key exchange.
     pub fn new() -> Result<Self, TransportConfigurationError> {
         Ok(Self {
             clients: Mutex::new(ClientCache::default()),

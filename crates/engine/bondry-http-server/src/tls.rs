@@ -22,11 +22,11 @@ const MAX_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Key exchange a TLS listener negotiates with its clients.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TlsKeyExchange {
-    /// Negotiates ML-KEM with clients that offer it, and classical ECDHE with clients that do not.
-    #[default]
-    PostQuantumPreferred,
     /// Negotiates only ML-KEM, alone or in a hybrid; clients without it fail the handshake.
+    #[default]
     PostQuantumOnly,
+    /// Negotiates ML-KEM with clients that offer it, and classical ECDHE with clients that do not.
+    PostQuantumPreferred,
 }
 
 /// TLS 1.3 identity and handshake policy for one network listener.
@@ -41,7 +41,7 @@ pub struct TlsServerConfiguration {
 impl TlsServerConfiguration {
     /// Builds a TLS 1.3 configuration from a leaf-first DER chain and DER private key.
     ///
-    /// The key may be RSA, ECDSA, Ed25519, or ML-DSA. The listener prefers post-quantum key
+    /// The key may be RSA, ECDSA, Ed25519, or ML-DSA. The listener requires post-quantum key
     /// exchange; see [`Self::with_key_exchange`].
     pub fn new(
         certificate_chain_der: Vec<Vec<u8>>,

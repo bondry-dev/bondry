@@ -482,9 +482,15 @@ fn serves_authenticated_http_only_after_a_tls_13_handshake()
 
 #[cfg(feature = "tls")]
 #[test]
-fn prefers_hybrid_post_quantum_key_exchange_and_accepts_classical_clients()
--> Result<(), Box<dyn std::error::Error>> {
-    let (server, identity) = start_tls(Duration::from_secs(1))?;
+fn requires_post_quantum_key_exchange_by_default() -> Result<(), Box<dyn std::error::Error>> {
+    let identity = test_tls_identity()?;
+    let tls = TlsServerConfiguration::new(
+        vec![identity.leaf.clone()],
+        identity.key.clone(),
+        Duration::from_secs(1),
+    )?;
+    assert_eq!(tls.key_exchange(), TlsKeyExchange::PostQuantumOnly);
+    let server = start_tls_listener(authenticated_configuration(), tls)?;
 
     assert_eq!(
         tls_key_exchange(
@@ -494,36 +500,6 @@ fn prefers_hybrid_post_quantum_key_exchange_and_accepts_classical_clients()
         )?,
         (NamedGroup::X25519MLKEM768, HandshakeKind::Full)
     );
-    for group in [
-        kx_group::SECP256R1MLKEM768,
-        kx_group::MLKEM768,
-        kx_group::MLKEM1024,
-        kx_group::X25519,
-        kx_group::SECP256R1,
-        kx_group::SECP384R1,
-    ] {
-        assert_eq!(
-            tls_key_exchange(server.local_address(), identity.root.clone(), &[group])?,
-            (group.name(), HandshakeKind::Full)
-        );
-    }
-    Ok(())
-}
-
-#[cfg(feature = "tls")]
-#[test]
-fn post_quantum_only_listener_refuses_classical_key_exchange()
--> Result<(), Box<dyn std::error::Error>> {
-    let identity = test_tls_identity()?;
-    let tls = TlsServerConfiguration::new(
-        vec![identity.leaf.clone()],
-        identity.key.clone(),
-        Duration::from_secs(1),
-    )?
-    .with_key_exchange(TlsKeyExchange::PostQuantumOnly)?;
-    assert_eq!(tls.key_exchange(), TlsKeyExchange::PostQuantumOnly);
-    let server = start_tls_listener(authenticated_configuration(), tls)?;
-
     assert!(
         tls_key_exchange(
             server.local_address(),
@@ -561,6 +537,44 @@ fn post_quantum_only_listener_refuses_classical_key_exchange()
         &[&rustls::version::TLS13],
     )?;
     assert_eq!(status(&response), Some(200));
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn post_quantum_preferred_listener_accepts_classical_clients()
+-> Result<(), Box<dyn std::error::Error>> {
+    let identity = test_tls_identity()?;
+    let tls = TlsServerConfiguration::new(
+        vec![identity.leaf.clone()],
+        identity.key.clone(),
+        Duration::from_secs(1),
+    )?
+    .with_key_exchange(TlsKeyExchange::PostQuantumPreferred)?;
+    assert_eq!(tls.key_exchange(), TlsKeyExchange::PostQuantumPreferred);
+    let server = start_tls_listener(authenticated_configuration(), tls)?;
+
+    assert_eq!(
+        tls_key_exchange(
+            server.local_address(),
+            identity.root.clone(),
+            aws_lc_rs::DEFAULT_KX_GROUPS,
+        )?,
+        (NamedGroup::X25519MLKEM768, HandshakeKind::Full)
+    );
+    for group in [
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM768,
+        kx_group::MLKEM1024,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ] {
+        assert_eq!(
+            tls_key_exchange(server.local_address(), identity.root.clone(), &[group])?,
+            (group.name(), HandshakeKind::Full)
+        );
+    }
     Ok(())
 }
 

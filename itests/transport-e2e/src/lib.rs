@@ -120,14 +120,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn tls_prefers_hybrid_post_quantum_key_exchange() -> Result<(), Box<dyn Error>> {
+    async fn tls_requires_post_quantum_key_exchange_by_default() -> Result<(), Box<dyn Error>> {
         let certificate = test_certificate()?;
         let policy = EndpointPolicy::default().with_additional_trust_anchor(
             AdditionalTrustAnchor::from_der(certificate.root.clone())?,
         )?;
-        let preferred = NetHttpTransport::new()?;
-        let post_quantum_only =
-            NetHttpTransport::with_tls_key_exchange(TlsKeyExchange::PostQuantumOnly)?;
+        let post_quantum_only = NetHttpTransport::new()?;
+        let preferred =
+            NetHttpTransport::with_tls_key_exchange(TlsKeyExchange::PostQuantumPreferred)?;
         let classical = [kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
 
         for transport in [&preferred, &post_quantum_only] {
