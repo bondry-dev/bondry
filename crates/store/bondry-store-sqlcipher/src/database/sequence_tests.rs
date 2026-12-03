@@ -224,14 +224,16 @@ fn early_stop_cost_includes_constant_work_before_the_first_callback() -> TestRes
             transaction.commit()?;
             connection.flush_prepared_statement_cache();
             STARTUP_VM_STEPS.set(0);
-            connection.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(record_steps));
+            connection.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(record_steps))?;
         }
         let mut visited = 0;
         let result = dedup(&store).visit_unknown(&mut |_| {
             visited += 1;
             false
         });
-        store.connection()?.trace_v2(TraceEventCodes::empty(), None);
+        store
+            .connection()?
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)?;
         result?;
         let steps = STARTUP_VM_STEPS.get();
         assert_eq!(visited, 1);

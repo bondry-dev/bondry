@@ -36,7 +36,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-exceptions = []
+exceptions = [
+    { allow = ["blessing", "WTFPL"], crate = "sqlcipher-src" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -571,13 +571,15 @@ fn measure_steps(
     operation: impl FnOnce() -> TestResult,
 ) -> TestResult<u64> {
     {
-        let connection = store.connection()?;
+        let mut connection = store.connection()?;
         connection.flush_prepared_statement_cache();
         VM_STEPS.set(0);
-        connection.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(record_steps));
+        connection.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(record_steps))?;
     }
     let result = operation();
-    store.connection()?.trace_v2(TraceEventCodes::empty(), None);
+    store
+        .connection()?
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)?;
     result?;
     Ok(VM_STEPS.get())
 }
