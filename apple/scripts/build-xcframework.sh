@@ -63,6 +63,8 @@ rm -f \
     "$artifact_directory/BondryWebhookIngress.xcframework.zip.sha256"
 
 export CARGO_TARGET_DIR="$cargo_target_directory"
+export BONDRY_INNER_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
+export RUSTC_WRAPPER="$script_directory/rustc-wrapper.sh"
 rust_sysroot=$(rustc --print sysroot)
 build_user_directory=$(dirname "$(dirname "$(dirname "$rust_sysroot")")")
 unit_separator=$(printf '\037')
